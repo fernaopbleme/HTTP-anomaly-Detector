@@ -1,0 +1,82 @@
+# HTTP Anomaly Detector — ML + LLM for Web Attack Detection
+
+A proof-of-concept security tool that detects anomalous HTTP requests using unsupervised machine learning, then uses an LLM agent to classify and explain each detected attack.
+
+The core idea: combine the **speed and scale of statistical ML** (which flags what looks abnormal) with the **reasoning of an LLM** (which explains *why* a request is malicious and how to mitigate it).
+
+---
+
+## How it works
+
+The pipeline runs in five stages:
+
+1. **Raw HTTP requests** come in as strings (e.g. `GET /login?user=admin' OR 1=1 ...`).
+2. **Feature extraction** (`extract_features_from_http`) turns each request into numeric features: total length, count of special characters, and count of SQL-injection keywords (matched as whole words, case-insensitive).
+3. **Dataset assembly** (`http_requests_to_dataframe`) organizes those features into a pandas DataFrame — one row per request, one column per feature.
+4. **Anomaly detection** (`IsolationForest`, scikit-learn) learns the "normal" pattern *unsupervised* — no labels required — and flags requests that deviate. Each request also gets an anomaly score, so alerts can be ranked by severity.
+5. **LLM analysis** (`analyze_suspicious_request`, Claude API) takes each flagged request and returns a structured analysis: attack type, explanation of what the attacker is attempting, and a suggested mitigation.
+
+---
+
+## Example output
+
+For a flagged request:
+
+```
+Request: GET /login?user=admin' OR 1=1 UNION SELECT * FROM users; HTTP/1.1
+
+Attack type: SQL Injection
+Explanation: The attacker is manipulating the SQL query via the 'user' parameter.
+The payload makes the WHERE clause always true (1=1) and uses UNION SELECT to
+extract data from the users table.
+Mitigation: Use parameterized queries / prepared statements, validate input,
+apply least privilege to database accounts, and add WAF rules for common
+SQLi patterns.
+```
+
+---
+
+## Tech stack
+
+Python · pandas · scikit-learn (Isolation Forest) · Anthropic Claude API
+
+---
+
+## Why Isolation Forest?
+
+It's **unsupervised**, so it can flag attack patterns it has never seen before (including zero-day-style anomalies) without needing labeled attack data. It's also **fast and scales linearly**, which matters for high-volume HTTP traffic. Anomalies are rare and different, so the algorithm isolates them with very few random splits — a short average path length means a high anomaly score.
+
+---
+
+## Design notes & honest limitations
+
+This is a proof of concept, not a production system. A few deliberate simplifications:
+
+- **Small demo dataset.** The model is trained on a handful of example requests. In production, an anomaly detector needs a large volume of *normal* traffic to properly learn the baseline.
+- **`contamination` tuned for the demo.** It's set to reflect the example set's balance. In production it should reflect the real (much lower) attack rate — otherwise the detector generates too many false positives.
+- **Feature set is intentionally minimal.** It covers SQLi-style signals well; XSS, path traversal, and command injection would need additional features.
+- **The precision/recall trade-off is real.** Adding aggressive features raises recall but can hurt precision (more false positives → alert fatigue). Feature choice should balance catching attacks against not drowning analysts in noise.
+
+## Next steps
+
+- Add features for XSS (`<script>`, event handlers), path traversal (`../`), and command injection (`;`, `|`, `&`).
+- Train on a realistic, large-scale dataset (e.g. the CSIC 2010 HTTP dataset) and evaluate with precision, recall, F1, and PR-AUC.
+- Handle behavioral attacks (credential stuffing, L7 DDoS) that only show up in aggregate patterns, not single requests.
+- Package the detector as a FastAPI service with a Dockerfile for real deployment.
+- Explore running lightweight inference at the edge for low-latency detection.
+
+---
+
+## Setup
+
+```bash
+pip install pandas scikit-learn anthropic
+
+# Set the API key as an environment variable (never hardcode it):
+export ANTHROPIC_API_KEY="your-key-here"      # macOS / Linux
+# $env:ANTHROPIC_API_KEY = "your-key-here"    # Windows PowerShell
+```
+
+> Security note: the API key is read from an environment variable so it never
+> appears in the code or the repository. For local development, a `.env` file
+> listed in `.gitignore` is a clean alternative.
